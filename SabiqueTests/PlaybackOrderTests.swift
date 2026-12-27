@@ -236,3 +236,72 @@ struct PlaybackOrderTests {
         #expect(shuffleCount == 1)
     }
 }
+
+extension PlaybackOrderTests {
+    @Test func adjacentRowsOfOneRecordingAreSeparatedIncludingAtWrap() {
+        let rows = ids
+        for labels in [["A","A","B","B"], ["A","A","A","B"], ["A","B","A","C"]] {
+            let catalog = Dictionary(uniqueKeysWithValues: zip(rows, labels))
+            for start in rows {
+                var order = PlaybackOrder()
+                order.setShuffleEnabled(true, trackIDs: [])
+                order.start(trackIDs: rows, selectedID: start, songIDs: catalog)
+                #expect(order.currentID == start)
+                #expect(Set(order.trackIDs) == Set(rows))
+                #expect(order.trackIDs.count == (labels.filter { $0 == "A" }.count == 3 ? 6 : 4))
+                for _ in 0..<(order.trackIDs.count * 2) {
+                    let from = order.currentID!
+                    let to = order.nextID!
+                    #expect(catalog[from] != catalog[to])
+                    order.synchronize(with: rows, songIDs: catalog)
+                    #expect(order.next() == to)
+                    #expect(order.previous() == from)
+                    order.next()
+                }
+            }
+        }
+    }
+
+    @Test func newShuffleAvoidsPreviouslyPlayingRecording() {
+        var order = PlaybackOrder()
+        order.setShuffleEnabled(true, trackIDs: [])
+        let rows = ids
+        let catalog = Dictionary(uniqueKeysWithValues: zip(rows, ["A","B","C","D"]))
+        order.start(trackIDs: rows, songIDs: catalog, avoiding: "A", shuffle: { $0 })
+        #expect(order.currentID == rows[1])
+        order.start(trackIDs: rows, selectedID: rows[0], songIDs: catalog, avoiding: "A")
+        #expect(order.currentID == rows[0])
+    }
+
+    @Test func fiveCompleteCircuitsProduceFiveEvents() {
+        for enabled in [false, true] {
+            var order = PlaybackOrder()
+            order.setShuffleEnabled(enabled, trackIDs: [])
+            order.start(trackIDs: ids, selectedID: ids[1])
+            for step in 1...20 {
+                let expected = order.nextID
+                let completed = order.finishCurrentTrack()
+                #expect(completed == (step % 4 == 0))
+                #expect(order.currentID == expected)
+            }
+        }
+    }
+
+    @Test func manualAdvancesEditsAndStopsDoNotCountPartialCycles() {
+        var order = PlaybackOrder()
+        order.start(trackIDs: ids)
+        for _ in 0..<3 { #expect(!order.finishCurrentTrack()) }
+        order.next()
+        for _ in 0..<3 { #expect(!order.finishCurrentTrack()) }
+        order.previous()
+        for _ in 0..<3 { #expect(!order.finishCurrentTrack()) }
+        order.setShuffleEnabled(true, trackIDs: ids)
+        #expect(!order.finishCurrentTrack())
+        order.synchronize(with: Array(ids.prefix(3)))
+        #expect(!order.finishCurrentTrack())
+        order.stop()
+        #expect(!order.finishCurrentTrack())
+        order.start(trackIDs: [ids[0]])
+        for _ in 0..<8 { #expect(!order.finishCurrentTrack()) }
+    }
+}

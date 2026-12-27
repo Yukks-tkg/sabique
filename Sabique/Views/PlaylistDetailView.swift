@@ -347,11 +347,17 @@ struct PlaylistDetailView: View {
                 playerManager.setShuffleEnabled(!playerManager.isShuffleEnabled)
             } label: {
                 Image(systemName: "shuffle")
-                    .foregroundColor(playerManager.isShuffleEnabled ? .orange : .secondary)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(playerManager.isShuffleEnabled ? Color.black : Color.secondary)
+                    .frame(width: 34, height: 30)
+                    .background(playerManager.isShuffleEnabled ? Color.orange : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 9))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("shufflePlaybackButton")
+            .accessibilityAddTraits(playerManager.isShuffleEnabled ? .isSelected : [])
             .accessibilityLabel(String(localized: "shuffle_playback", table: "PlaybackControls"))
             .accessibilityValue(playerManager.isShuffleEnabled
                 ? String(localized: "shuffle_on", table: "PlaybackControls")
@@ -554,6 +560,8 @@ struct PlaylistDetailView: View {
                     )
             }
             .buttonStyle(.plain)
+            .accessibilityIdentifier("medleyPlayPauseButton")
+            .accessibilityValue(Text(playerManager.currentTrack?.title ?? ""))
 
             // 次へボタン
             Button(action: { handleNext() }) {
@@ -562,6 +570,7 @@ struct PlaylistDetailView: View {
                     .foregroundColor(.white)
                     .frame(width: 36, height: 36)
             }
+            .accessibilityIdentifier("medleyNextButton")
             .disabled(!playerManager.isPlaying && !playerManager.isPaused)
             .opacity((playerManager.isPlaying || playerManager.isPaused) ? 1.0 : 0.4)
         }
@@ -707,6 +716,9 @@ struct PlaylistDetailView: View {
     }
     
     private func loadFirstTrackArtwork() async {
+#if DEBUG && targetEnvironment(simulator)
+        if ShuffleSimulatorFixture.enabled { return }
+#endif
         guard let firstTrack = playlist.sortedTracks.first else {
             backgroundArtworkURL = nil
             return
@@ -951,6 +963,9 @@ struct TrackRow: View {
     }
     
     private func loadArtwork() async {
+#if DEBUG && targetEnvironment(simulator)
+        if ShuffleSimulatorFixture.enabled { return }
+#endif
         var song: Song?
         
         // まずIDで検索（エラーをキャッチして続行）

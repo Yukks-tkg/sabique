@@ -8,6 +8,7 @@
 import SwiftUI
 import SwiftData
 import StoreKit
+import Combine
 import FirebaseCore
 import FirebaseAuth
 
@@ -17,8 +18,6 @@ struct SabiqueApp: App {
     @StateObject private var storeManager = StoreManager()
     @StateObject private var authManager = AuthManager()
     @StateObject private var communityManager = CommunityManager()
-    @Environment(\.requestReview) private var requestReview
-    @AppStorage("appLaunchCount") private var appLaunchCount = 0
 
     let modelContainer: ModelContainer
 
@@ -38,21 +37,32 @@ struct SabiqueApp: App {
         }
     }
 
+    @ViewBuilder
+    private var rootView: some View {
+#if DEBUG && targetEnvironment(simulator)
+        if ShuffleSimulatorFixture.enabled {
+            NavigationStack {
+                PlaylistDetailView(playlist: ShuffleSimulatorFixture.playlist)
+            }
+        } else if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            Color.clear
+        } else {
+            MainTabView()
+        }
+#else
+        MainTabView()
+#endif
+    }
+
     var body: some Scene {
         WindowGroup {
-            MainTabView()
+            rootView
+                .modifier(MedleyReviewPrompt())
                 .environmentObject(playerManager)
                 .environmentObject(storeManager)
                 .environmentObject(authManager)
                 .environmentObject(communityManager)
                 .onAppear {
-                    appLaunchCount += 1
-                    if appLaunchCount == 10 {
-                        // 少し遅延させてアプリの表示が安定してから表示
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                            requestReview()
-                        }
-                    }
                     // サインイン済みならプロフィールデータを事前取得
                     if let userId = authManager.currentUser?.uid {
                         Task {
@@ -62,5 +72,21 @@ struct SabiqueApp: App {
                 }
         }
         .modelContainer(modelContainer)
+    }
+}
+
+private struct MedleyReviewPrompt: ViewModifier {
+    @EnvironmentObject private var playerManager: ChorusPlayerManager
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.requestReview) private var requestReview
+
+    func body(content: Content) -> some View {
+        // @Published emits its current value on subscription. Only count new completions.
+        content.onReceive(playerManager.$completedMedleys.dropFirst()) { _ in
+            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+            if MedleyReviewPolicy.recordCompletion(isActive: scenePhase == .active, version: version) {
+                requestReview()
+            }
+        }
     }
 }

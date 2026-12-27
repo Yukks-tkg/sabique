@@ -18,6 +18,18 @@ class ChorusPlayerManager: ObservableObject {
     @Published var currentTrackIndex = 0
     @Published var currentTrack: TrackInPlaylist?
     @Published private var playbackOrder = PlaybackOrder()
+    @Published private(set) var completedMedleys = 0
+    private var lastPlayedSongID: String?
+    private var timerGeneration = 0
+    private var failedTrackIDs: Set<UUID> = []
+
+    private func songs(in tracks: [TrackInPlaylist]) -> [UUID: String] {
+        Dictionary(tracks.map { ($0.id, $0.appleMusicSongId) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private func syncQueue(_ items: [TrackInPlaylist]) {
+        playbackOrder.synchronize(with: items.map(\.id), songIDs: songs(in: items))
+    }
 
     var isShuffleEnabled: Bool { playbackOrder.isShuffled }
 
@@ -82,8 +94,18 @@ class ChorusPlayerManager: ObservableObject {
             print("曲がありません")
             return
         }
-        playbackOrder.start(trackIDs: currentTracks.map(\.id), selectedID: selectedTrackID)
+        failedTrackIDs.removeAll()
+        playbackOrder.start(trackIDs: currentTracks.map(\.id), selectedID: selectedTrackID,
+                            songIDs: songs(in: currentTracks), avoiding: lastPlayedSongID)
 
+#if DEBUG && targetEnvironment(simulator)
+        if ShuffleSimulatorFixture.enabled {
+            isPlaying = true
+            isPaused = false
+            playCurrentTrack()
+            return
+        }
+#endif
         // ApplicationMusicPlayer用にAudioSessionを設定
         configureAudioSession()
 
@@ -129,9 +151,14 @@ class ChorusPlayerManager: ObservableObject {
         guard isPaused else { return }
         isPaused = false
 
-        Task {
+        // The track-loading task will start playback if it is still in flight.
+        guard !isTransitioning else { return }
+        currentPlayTask?.cancel()
+        currentPlayTask = Task {
             do {
                 try await player.play()
+                guard !Task.isCancelled, isPlaying else { return }
+                if isPaused { player.pause(); return }
 
                 // タイマーを再開（playCurrentTrack()で保存した終了時間を使用）
                 scheduleNextTrack(endTime: currentEndTime)
@@ -147,7 +174,7 @@ class ChorusPlayerManager: ObservableObject {
     func next() {
         guard isPlaying, !isTransitioning else { return }
         isPaused = false
-        playbackOrder.synchronize(with: tracks.map(\.id))
+        syncQueue(tracks)
         playbackOrder.next()
         playCurrentTrack()
     }
@@ -156,21 +183,22 @@ class ChorusPlayerManager: ObservableObject {
     func previous() {
         guard isPlaying, !isTransitioning else { return }
         isPaused = false
-        playbackOrder.synchronize(with: tracks.map(\.id))
+        syncQueue(tracks)
         playbackOrder.previous()
         playCurrentTrack()
     }
 
     /// モード変更では現在の曲・再生位置・一時停止状態を変えない
     func setShuffleEnabled(_ enabled: Bool) {
-        playbackOrder.setShuffleEnabled(enabled, trackIDs: tracks.map(\.id))
+        let items = tracks
+        playbackOrder.setShuffleEnabled(enabled, trackIDs: items.map(\.id), songIDs: songs(in: items))
         refreshPlaybackOrder()
     }
 
     /// 一覧の追加・削除・並べ替えを再生順とウィジェットへ反映
     func refreshPlaybackOrder() {
         guard isPlaying else { return }
-        playbackOrder.synchronize(with: tracks.map(\.id))
+        syncQueue(tracks)
         guard playbackOrder.currentID != nil else {
             stop()
             return
@@ -183,7 +211,7 @@ class ChorusPlayerManager: ObservableObject {
     /// 現在の曲を再生
     private func playCurrentTrack() {
         let currentTracks = tracks
-        playbackOrder.synchronize(with: currentTracks.map(\.id))
+        syncQueue(currentTracks)
         guard let trackID = playbackOrder.currentID,
               let index = currentTracks.firstIndex(where: { $0.id == trackID }) else {
             stop()
@@ -199,6 +227,13 @@ class ChorusPlayerManager: ObservableObject {
 
         let track = currentTracks[currentTrackIndex]
 
+#if DEBUG && targetEnvironment(simulator)
+        if ShuffleSimulatorFixture.enabled {
+            currentTrack = track
+            isTransitioning = false
+            return
+        }
+#endif
         // artworkURLがすでにキャッシュ済みなら即座にUI更新（トランジション即発火）
         if track.artworkURL != nil {
             currentTrack = track
@@ -222,8 +257,7 @@ class ChorusPlayerManager: ObservableObject {
 
                     guard let fetchedSong = response.items.first else {
                         print("曲が見つかりません: \(track.title)")
-                        isTransitioning = false
-                        next()
+                        skipUnavailableTrack(track.id)
                         return
                     }
                     song = fetchedSong
@@ -253,6 +287,11 @@ class ChorusPlayerManager: ObservableObject {
                 let startTime = track.chorusStartSeconds ?? 0
                 let endTime = track.chorusEndSeconds ?? (song.duration ?? 0)
 
+                guard endTime > startTime else {
+                    skipUnavailableTrack(track.id)
+                    return
+                }
+
                 // 開始位置へシーク
                 player.playbackTime = startTime
 
@@ -260,6 +299,13 @@ class ChorusPlayerManager: ObservableObject {
                 currentEndTime = endTime
 
                 isTransitioning = false
+
+                failedTrackIDs.removeAll()
+                lastPlayedSongID = track.appleMusicSongId
+                if isPaused {
+                    player.pause()
+                    return
+                }
 
                 // 次の曲へのタイマーをセット
                 scheduleNextTrack(endTime: endTime)
@@ -270,10 +316,29 @@ class ChorusPlayerManager: ObservableObject {
             } catch {
                 guard !Task.isCancelled else { return }
                 print("再生エラー: \(error)")
-                isTransitioning = false
-                next()
+                skipUnavailableTrack(track.id)
             }
         }
+    }
+
+    private func skipUnavailableTrack(_ id: UUID) {
+        isTransitioning = false
+        guard failedTrackIDs.insert(id).inserted, !isPaused,
+              tracks.contains(where: { !failedTrackIDs.contains($0.id) }) else {
+            stop()
+            return
+        }
+        next()
+    }
+
+    /// Only the active timer can finish a cue. No manual skip or failed lookup counts.
+    private func finishCue() {
+        cancelBackgroundTimer()
+        syncQueue(tracks)
+        if playbackOrder.finishCurrentTrack() {
+            completedMedleys += 1
+        }
+        playCurrentTrack()
     }
 
     /// 指定秒数後に次の曲へ移行するタイマーをセット（バックグラウンド対応）
@@ -285,17 +350,18 @@ class ChorusPlayerManager: ObservableObject {
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
         timer.schedule(deadline: .now(), repeating: .milliseconds(100))
 
+        let generation = timerGeneration
         timer.setEventHandler { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self = self, self.isPlaying, !self.isTransitioning else { return }
+                guard let self, self.timerGeneration == generation,
+                      self.isPlaying, !self.isPaused, !self.isTransitioning else { return }
 
                 let currentTime = self.player.playbackTime
 
                 // 終了時間を過ぎたら次の曲へ（リピート再生）
-                if currentTime >= endTime {
+                if endTime > 0 && currentTime >= endTime {
                     print("⏰ 終了時間到達: \(currentTime) >= \(endTime)")
-                    self.cancelBackgroundTimer()
-                    self.next()
+                    self.finishCue()
                 }
             }
         }
@@ -356,6 +422,7 @@ class ChorusPlayerManager: ObservableObject {
 
     /// バックグラウンドタイマーをキャンセル
     private func cancelBackgroundTimer() {
+        timerGeneration &+= 1
         backgroundTimer?.cancel()
         backgroundTimer = nil
     }
@@ -363,9 +430,12 @@ class ChorusPlayerManager: ObservableObject {
     /// 再生順と同じ次曲を保存し、古い画像取得の完了を反映しない
     private func saveNowPlayingForWidget(track: TrackInPlaylist) {
         let currentTracks = tracks
-        playbackOrder.synchronize(with: currentTracks.map(\.id))
+        syncQueue(currentTracks)
         guard playbackOrder.currentID == track.id else { return }
         let nextTrack = currentTracks.first { $0.id == playbackOrder.nextID }
+#if DEBUG && targetEnvironment(simulator)
+        if ShuffleSimulatorFixture.enabled { return }
+#endif
         let defaults = UserDefaults(suiteName: "group.com.yuki.Sabique")
         let updateID = UUID()
         widgetUpdateID = updateID
