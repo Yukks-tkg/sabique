@@ -238,13 +238,18 @@ struct PlaybackOrderTests {
 }
 
 extension PlaybackOrderTests {
+    private func finishPartialTrack(_ order: inout PlaybackOrder) {
+        let completed = order.finishCurrentTrack()
+        #expect(!completed)
+    }
+
     @Test func unavailableSongCannotJoinTwoCopiesOfTheLastRecording() {
         let rows = ids
         let songs = Dictionary(uniqueKeysWithValues: zip(rows, ["A","B","A","C"]))
         var order = PlaybackOrder()
         order.setShuffleEnabled(true, trackIDs: [])
         order.start(trackIDs: rows, songIDs: songs, shuffle: { $0 })
-        #expect(!order.finishCurrentTrack())
+        finishPartialTrack(&order)
         #expect(order.currentID == rows[1])
         order.skipUnavailable([rows[1]], after: "A")
         #expect(order.currentID == rows[3])
@@ -304,18 +309,18 @@ extension PlaybackOrderTests {
     @Test func manualAdvancesEditsAndStopsDoNotCountPartialCycles() {
         var order = PlaybackOrder()
         order.start(trackIDs: ids)
-        for _ in 0..<3 { #expect(!order.finishCurrentTrack()) }
+        for _ in 0..<3 { finishPartialTrack(&order) }
         order.next()
-        for _ in 0..<3 { #expect(!order.finishCurrentTrack()) }
+        for _ in 0..<3 { finishPartialTrack(&order) }
         order.previous()
-        for _ in 0..<3 { #expect(!order.finishCurrentTrack()) }
+        for _ in 0..<3 { finishPartialTrack(&order) }
         order.setShuffleEnabled(true, trackIDs: ids)
-        #expect(!order.finishCurrentTrack())
+        finishPartialTrack(&order)
         order.synchronize(with: Array(ids.prefix(3)))
-        #expect(!order.finishCurrentTrack())
+        finishPartialTrack(&order)
         order.stop()
-        #expect(!order.finishCurrentTrack())
+        finishPartialTrack(&order)
         order.start(trackIDs: [ids[0]])
-        for _ in 0..<8 { #expect(!order.finishCurrentTrack()) }
+        for _ in 0..<8 { finishPartialTrack(&order) }
     }
 }
