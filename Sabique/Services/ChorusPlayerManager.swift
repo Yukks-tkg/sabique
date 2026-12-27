@@ -323,12 +323,13 @@ class ChorusPlayerManager: ObservableObject {
 
     private func skipUnavailableTrack(_ id: UUID) {
         isTransitioning = false
-        guard failedTrackIDs.insert(id).inserted, !isPaused,
-              tracks.contains(where: { !failedTrackIDs.contains($0.id) }) else {
+        guard failedTrackIDs.insert(id).inserted, !isPaused else {
             stop()
             return
         }
-        next()
+        syncQueue(tracks)
+        playbackOrder.skipUnavailable(failedTrackIDs, after: lastPlayedSongID)
+        playCurrentTrack()
     }
 
     /// Only the active timer can finish a cue. No manual skip or failed lookup counts.

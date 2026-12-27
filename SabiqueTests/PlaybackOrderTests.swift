@@ -238,6 +238,20 @@ struct PlaybackOrderTests {
 }
 
 extension PlaybackOrderTests {
+    @Test func unavailableSongCannotJoinTwoCopiesOfTheLastRecording() {
+        let rows = ids
+        let songs = Dictionary(uniqueKeysWithValues: zip(rows, ["A","B","A","C"]))
+        var order = PlaybackOrder()
+        order.setShuffleEnabled(true, trackIDs: [])
+        order.start(trackIDs: rows, songIDs: songs, shuffle: { $0 })
+        #expect(!order.finishCurrentTrack())
+        #expect(order.currentID == rows[1])
+        order.skipUnavailable([rows[1]], after: "A")
+        #expect(order.currentID == rows[3])
+        order.skipUnavailable(Set(rows), after: "A")
+        #expect(order.currentID == nil)
+    }
+
     @Test func adjacentRowsOfOneRecordingAreSeparatedIncludingAtWrap() {
         let rows = ids
         for labels in [["A","A","B","B"], ["A","A","A","B"], ["A","B","A","C"]] {
