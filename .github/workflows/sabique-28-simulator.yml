@@ -33,7 +33,7 @@ jobs:
           phones = [(tuple(map(int, version[1].split("-"))), phone)
                     for runtime, candidates in devices.items()
                     if (version := re.search(r"\.iOS-(\d+(?:-\d+)*)$", runtime))
-                    for phone in candidates if phone["name"].startswith("iPhone")]
+                    for phone in candidates if version[1].startswith("26-") and phone["name"].startswith("iPhone")]
           version, phone = max(phones, key=lambda pair: pair[0])
           assert version[0] >= 26, "SabiqueTests requires iOS 26 or newer"
           print(phone["name"], "iOS", ".".join(map(str, version)), phone["udid"])
@@ -73,7 +73,7 @@ jobs:
                   show(child, path)
           for root in tests["testNodes"]:
               show(root, "")
-          for suite in ("SabiqueTests", "ShufflePlaybackUITests"):
+          for suite in ("PlaybackOrderTests", "MedleyReviewPolicyTests", "ShufflePlaybackUITests"):
               if not any(suite in path for path in passed):
                   raise SystemExit("No passing test in " + suite)
           PY
