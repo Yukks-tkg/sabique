@@ -1,0 +1,79 @@
+name: Sabique 2.8 simulator
+'on':
+  push:
+    branches: [codex/sabique-28-simulator]
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare isolated Firebase settings and select iOS simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          echo "Testing commit $GITHUB_SHA"
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/devices.json"
+          python3 - <<'PY'
+          import json, os, pathlib, plistlib, re
+          settings = {
+              "PLIST_VERSION": "1", "BUNDLE_ID": "com.yuki.Sabique",
+              "PROJECT_ID": "demo-sabique-qa", "GCM_SENDER_ID": "000000000001",
+              "GOOGLE_APP_ID": "1:000000000001:ios:0123456789abcdef012345",
+              "API_KEY": "AIza" + "0" * 35, "IS_ANALYTICS_ENABLED": False,
+              "STORAGE_BUCKET": "demo-sabique-qa.appspot.com",
+          }
+          pathlib.Path("Sabique/GoogleService-Info.plist").write_bytes(plistlib.dumps(settings))
+          devices = json.loads((pathlib.Path(os.environ["RUNNER_TEMP"]) / "devices.json").read_text())["devices"]
+          phones = [(tuple(map(int, version[1].split("-"))), phone)
+                    for runtime, candidates in devices.items()
+                    if (version := re.search(r"\.iOS-(\d+(?:-\d+)*)$", runtime))
+                    for phone in candidates if phone["name"].startswith("iPhone")]
+          version, phone = max(phones, key=lambda pair: pair[0])
+          assert version[0] >= 26, "SabiqueTests requires iOS 26 or newer"
+          print(phone["name"], "iOS", ".".join(map(str, version)), phone["udid"])
+          with open(os.environ["GITHUB_ENV"], "a") as env:
+              print("UDID=" + phone["udid"], file=env)
+          PY
+      - name: Run SabiqueTests and ShufflePlaybackUITests
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl bootstatus "$UDID" -b
+          xcodebuild test -project Sabique.xcodeproj -scheme Sabique -configuration Debug \
+            -destination "platform=iOS Simulator,id=$UDID" -parallel-testing-enabled NO \
+            -only-testing:SabiqueTests -only-testing:SabiqueUITests/ShufflePlaybackUITests \
+            -resultBundlePath "$RUNNER_TEMP/Sabique.xcresult" \
+            2>&1 | tee "$RUNNER_TEMP/build.log" | awk '/error:|failed|Test Case|Test Suite|TEST SUCCEEDED|TEST FAILED|^◇|^✔|^✘/{print; fflush()}'
+      - name: Report test cases and failures
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/Sabique.xcresult"
+          if [[ -f "$RUNNER_TEMP/build.log" ]]; then tail -n 35 "$RUNNER_TEMP/build.log"; fi
+          xcrun xcresulttool get test-results summary --path "$result"
+          xcrun xcresulttool get test-results tests --path "$result" > "$RUNNER_TEMP/tests.json"
+          python3 - <<'PY'
+          import json, os, pathlib
+          tests = json.loads((pathlib.Path(os.environ["RUNNER_TEMP"]) / "tests.json").read_text())
+          passed = []
+          def show(node, path):
+              path = path + "/" + node["name"]
+              if node["nodeType"] == "Test Case":
+                  print(node["result"], path)
+                  if node["result"] == "Passed":
+                      passed.append(path)
+              for child in node.get("children", []):
+                  show(child, path)
+          for root in tests["testNodes"]:
+              show(root, "")
+          for suite in ("SabiqueTests", "ShufflePlaybackUITests"):
+              if not any(suite in path for path in passed):
+                  raise SystemExit("No passing test in " + suite)
+          PY
