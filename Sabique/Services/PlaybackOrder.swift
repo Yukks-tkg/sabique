@@ -104,6 +104,24 @@ struct PlaybackOrder {
         return currentID
     }
 
+    /// A failed cue between two highlights of the same song must not make
+    /// them consecutive. Bound the search even if the entire catalog fails.
+    mutating func skipUnavailable(_ failed: Set<UUID>, after lastSongID: String?) {
+        naturalFinishes = 0
+        var fallback: Int?
+        for offset in 1..<(trackIDs.count + 1) {
+            guard let index = adjacentIndex(offset: offset) else { break }
+            let id = trackIDs[index]
+            guard !failed.contains(id) else { continue }
+            if !isShuffled || songKey(id) != lastSongID {
+                cursor = index
+                return
+            }
+            if fallback == nil { fallback = index }
+        }
+        cursor = fallback
+    }
+
     mutating func stop() {
         trackIDs = []
         cursor = nil
